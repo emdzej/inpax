@@ -41,9 +41,31 @@ export interface ConstantRecord {
   readonly value: ConstValue;
 }
 
+/**
+ * A block-header string the user sees: a menu item's label (the
+ * MenuItemFunc block's arg1, its slot in `flags`) or a screen LINE's
+ * name (the LineFunc block's arg1). Both runtimes read the label from
+ * here; the constant pool's copy of an ITEM label is never read.
+ * Header strings end at the separator and no block points at another
+ * by offset, so a new length only moves the bytes after it.
+ */
+export interface HeaderRecord {
+  readonly kind: 'menu_item' | 'line';
+  /** The menu (menu_item) or screen (line) the block belongs to. */
+  readonly parent: string;
+  /** menu_item: the item's slot (1..20, Shift = +10); line: its 0-based index in the screen. */
+  readonly slot: number;
+  /** arg1's bytes: [start, end) — the separator follows at `end`. */
+  readonly start: number;
+  readonly end: number;
+  readonly value: string;
+}
+
 export interface WalkResult {
   readonly bytes: Uint8Array;
   readonly blocks: BlockRecord[];
+  /** Menu item labels and LINE names, in file order. */
+  readonly headers?: HeaderRecord[];
   /** The single Constant Data block. */
   readonly constantsBlock: BlockRecord | null;
   readonly constants: ConstantRecord[];
@@ -125,15 +147,37 @@ export function walkIpo(bytes: Uint8Array, codepage = 'cp1252'): WalkResult {
   const blocks: BlockRecord[] = [];
   let constantsBlock: BlockRecord | null = null;
   const constants: ConstantRecord[] = [];
+  const headers: HeaderRecord[] = [];
+  let menu = '';
+  let screen = '';
+  let line = -1;
 
   while (!r.eof()) {
     const start = r.pos;
     const type = r.u8() as BlockType;
     const name = decode(r.bytesUntilSep(), codepage);
     r.u16LE(); // blockId
-    r.u16LE(); // flags
-    r.bytesUntilSep(); // arg1
+    const flags = r.u16LE();
+    const argStart = r.pos;
+    const arg1 = r.bytesUntilSep();
     r.bytesUntilSep(); // arg2
+    if (type === BlockType.Menu) menu = name;
+    if (type === BlockType.Screen) {
+      screen = name;
+      line = -1;
+    }
+    if (type === BlockType.MenuItemFunc || type === BlockType.LineFunc) {
+      const isItem = type === BlockType.MenuItemFunc;
+      if (!isItem) line++;
+      headers.push({
+        kind: isItem ? 'menu_item' : 'line',
+        parent: isItem ? menu : screen,
+        slot: isItem ? flags : line,
+        start: argStart,
+        end: argStart + arg1.byteLength,
+        value: decode(arg1, codepage),
+      });
+    }
     r.u8(); // marker
     const size = r.u16LE();
     const payloadStart = r.pos;
@@ -197,7 +241,7 @@ export function walkIpo(bytes: Uint8Array, codepage = 'cp1252'): WalkResult {
     if (type === BlockType.ConstantData) constantsBlock = record;
   }
 
-  return { bytes, blocks, constantsBlock, constants, codepage };
+  return { bytes, blocks, headers, constantsBlock, constants, codepage };
 }
 
 function payloadSizeBytes(type: BlockType, size: number): number {

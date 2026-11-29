@@ -19,12 +19,13 @@
  *      entry — never silent corruption.
  */
 
-import { canonicalCodepage, findUnmappable } from '../lib/codepage.js';
+import { canonicalCodepage, encode, findUnmappable } from '../lib/codepage.js';
 import { encodeConstantPayload } from '../lib/encode.js';
-import type { ConstantRecord, ConstValue, WalkResult } from '../lib/walker.js';
+import type { ConstantRecord, ConstValue, HeaderRecord, WalkResult } from '../lib/walker.js';
 import { computeChecksum } from './checksum.js';
 import type {
   ConflictPolicy,
+  HeaderEntry,
   PatchDocument,
   PatchEntry,
   PatchValue,
@@ -52,6 +53,8 @@ export interface ApplyResult {
   inputChecksum: string;
   /** Per-index final value used (for logging / dry-run reporting). */
   effectiveEdits: ReadonlyMap<number, ConstValue>;
+  /** Header strings changed: `menu_item <menu> <slot>` / `line <screen> <index>` → the new value. */
+  effectiveHeaderEdits: ReadonlyMap<string, string>;
   /** Warnings — non-fatal issues such as ignored checksum mismatches. */
   warnings: readonly string[];
 }
@@ -127,6 +130,22 @@ function validateEntry(
       );
     }
   }
+}
+
+const headerKey = (h: { kind: string; parent: string; slot: number }): string => `${h.kind} ${h.parent} ${h.slot}`;
+
+/** A header entry against the IPO: the label must exist and its value encode without the separator. */
+function validateHeader(entry: HeaderEntry, byKey: Map<string, HeaderRecord>, encoding: string, origin: string): HeaderRecord {
+  const record = byKey.get(headerKey(entry));
+  if (!record) throw new Error(`${origin}: no ${entry.kind} ${entry.parent} ${entry.slot} in the IPO`);
+  if (/[\n\r]/.test(entry.value)) throw new Error(`${origin}: ${headerKey(entry)} value can't hold a line break (the header separator)`);
+  const bad = findUnmappable(entry.value, encoding);
+  if (bad) {
+    throw new Error(
+      `${origin}: ${headerKey(entry)} contains character '${bad.char}' (index ${bad.index}) that cannot be encoded as ${encoding}`,
+    );
+  }
+  return record;
 }
 
 /**
@@ -206,6 +225,26 @@ export function applyPatches(walk: WalkResult, options: ApplyOptions): ApplyResu
     }
   }
 
+  // Header strings (menu item labels, LINE names): same checks and conflict policy.
+  const headersByKey = new Map<string, HeaderRecord>();
+  for (const h of walk.headers ?? []) if (!headersByKey.has(headerKey(h))) headersByKey.set(headerKey(h), h);
+  const headerEdits = new Map<string, { record: HeaderRecord; value: string; from: string; encoding: string }>();
+  for (const [pi, patch] of options.patches.entries()) {
+    const encoding = options.outputEncodingOverride ?? patch.target_encoding;
+    for (const [ei, entry] of (patch.headers ?? []).entries()) {
+      const origin = `patch[${pi}] '${patch.original.name}' header[${ei}]`;
+      const record = validateHeader(entry, headersByKey, encoding, origin);
+      const key = headerKey(entry);
+      const prior = headerEdits.get(key);
+      if (prior && policy === 'refuse') {
+        throw new Error(
+          `conflict at ${key}: ${prior.from} and ${origin} both target it. Pass --on-conflict last-wins to allow the later patch to win.`,
+        );
+      }
+      headerEdits.set(key, { record, value: entry.value, from: origin, encoding });
+    }
+  }
+
   // Materialise to a plain ConstValue map for the encoder.
   const effective = new Map<number, ConstValue>();
   for (const [idx, slot] of edits) effective.set(idx, slot.value);
@@ -221,19 +260,39 @@ export function applyPatches(walk: WalkResult, options: ApplyOptions): ApplyResu
     edits: effective,
   });
 
-  const { payloadStart, end } = walk.constantsBlock;
-  const prefix = walk.bytes.subarray(0, payloadStart);
-  const suffix = walk.bytes.subarray(end);
+  // Splice: the constant payload and every changed header string, in
+  // file order. Nothing in an IPO points at a byte offset (blocks are
+  // sequential, sizes count instructions or entries), so the bytes
+  // after a longer or shorter string just move.
+  const splices: { start: number; end: number; bytes: Uint8Array }[] = [
+    { start: walk.constantsBlock.payloadStart, end: walk.constantsBlock.end, bytes: newPayload },
+  ];
+  for (const { record, value, encoding } of headerEdits.values()) {
+    splices.push({ start: record.start, end: record.end, bytes: encode(value, canonicalCodepage(encoding)) });
+  }
+  splices.sort((a, b) => a.start - b.start);
+  const parts: Uint8Array[] = [];
+  let at = 0;
+  for (const sp of splices) {
+    parts.push(walk.bytes.subarray(at, sp.start), sp.bytes);
+    at = sp.end;
+  }
+  parts.push(walk.bytes.subarray(at));
+  const out = new Uint8Array(parts.reduce((n, b) => n + b.byteLength, 0));
+  let o = 0;
+  for (const b of parts) {
+    out.set(b, o);
+    o += b.byteLength;
+  }
 
-  const out = new Uint8Array(prefix.byteLength + newPayload.byteLength + suffix.byteLength);
-  out.set(prefix, 0);
-  out.set(newPayload, prefix.byteLength);
-  out.set(suffix, prefix.byteLength + newPayload.byteLength);
+  const effectiveHeaders = new Map<string, string>();
+  for (const [k, e] of headerEdits) effectiveHeaders.set(k, e.value);
 
   return {
     bytes: out,
     inputChecksum: inputChecksum.value,
     effectiveEdits: effective,
+    effectiveHeaderEdits: effectiveHeaders,
     warnings,
   };
 }

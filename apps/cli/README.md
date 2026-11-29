@@ -165,6 +165,28 @@ inpax patch apply MS43.IPO ms43.patch.yaml --dry-run
 inpax patch apply MS43.IPO ms43.patch.yaml -o MS43.translated.ipo
 ```
 
+For translating, start from the strings that are only ever shown on
+screen, and the key labels:
+
+```bash
+inpax patch init MS43.IPO --ui-only --headers -o MS43.en.patch.yaml
+```
+
+- `--usage` notes each string's use: `ui` (reaches only on-screen text:
+  `ftextout`, `messagebox`, `setitem`, …), `api` (an EDIABAS job, result
+  or SGBD name, a compared value, a file path — keep it byte-exact),
+  `fixed` (a format such as `4.2`, digits or symbols) or `none`, with
+  the calls it reaches and the blocks that load it. It follows strings
+  through concatenation, variables and user-function parameters; one
+  `api` use makes the string `api`.
+- `--ui-only` keeps only the `ui` strings (implies `--usage`).
+- `--headers` adds a `headers:` list: the menu item labels
+  (`kind: menu_item`, the menu and its slot) and screen LINE names
+  (`kind: line`, the screen and the line's index). These live in block
+  headers, not in the constant pool — the pool's copy of an ITEM label
+  is never read — so they are patched there; a label may change length
+  (IPO blocks are sequential, nothing points at a byte offset).
+
 The patch format is small enough to hand-edit; see the
 [ipo-community-patches](https://github.com/emdzej/ipo-community-patches)
 repo for examples.

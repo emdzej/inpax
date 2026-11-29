@@ -84,6 +84,18 @@ export type PatchEntry = z.infer<typeof PatchEntrySchema>;
  * (e.g. `inpa`, `nfs`, `ncsexpert`) — free-form on purpose so we
  * don't reject a patch the moment someone targets an unfamiliar tree.
  */
+/** A block-header string: a menu item's label or a screen LINE's name (see walker's HeaderRecord). */
+export const HeaderEntrySchema = z.object({
+  kind: z.enum(['menu_item', 'line']),
+  /** The menu (menu_item) or screen (line) name, as in the IPO. */
+  parent: z.string().min(1),
+  /** menu_item: the slot (1..20); line: the line's 0-based index in the screen. */
+  slot: z.number().int().nonnegative(),
+  value: z.string(),
+  notes: z.string().optional(),
+});
+export type HeaderEntry = z.infer<typeof HeaderEntrySchema>;
+
 export const OriginalRefSchema = z.object({
   name: z.string().min(1),
   location: z.string().min(1),
@@ -105,6 +117,8 @@ export const PatchDocumentSchema = z.object({
   /** Optional creation timestamp (ISO-8601). Informational only. */
   created_at: z.string().optional(),
   patches: z.array(PatchEntrySchema),
+  /** Menu item labels and LINE names (block headers, not constants). */
+  headers: z.array(HeaderEntrySchema).optional(),
 });
 export type PatchDocument = z.infer<typeof PatchDocumentSchema>;
 

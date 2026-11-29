@@ -10,7 +10,9 @@ import { basename, resolve as resolvePath } from 'node:path';
 import chalk from 'chalk';
 import { canonicalCodepage, isCodepageSupported } from '../lib/codepage.js';
 import { walkIpo } from '../lib/walker.js';
+import { parseIpo } from '@emdzej/inpax-parser';
 import { initPatch } from './init.js';
+import { analyseUsage } from './usage.js';
 import { applyPatches } from './apply.js';
 import { patchToYaml, patchFromYaml } from './serialize.js';
 import type { ConflictPolicy, ConstantType } from './types.js';
@@ -21,6 +23,9 @@ export interface InitFlags {
   targetEncoding?: string;
   types?: string;
   withNotes?: boolean;
+  usage?: boolean;
+  uiOnly?: boolean;
+  headers?: boolean;
   location?: string;
   description?: string;
 }
@@ -59,6 +64,7 @@ export function runPatchInit(file: string, opts: InitFlags): void {
   const bytes = readFileSync(filePath);
   const walk = walkIpo(bytes, inputEncoding);
 
+  const wantUsage = opts.usage === true || opts.uiOnly === true;
   const doc = initPatch(walk, {
     name: basename(filePath),
     location: opts.location ?? 'unknown',
@@ -66,6 +72,9 @@ export function runPatchInit(file: string, opts: InitFlags): void {
     types,
     withNotes: opts.withNotes === true,
     description: opts.description,
+    usage: wantUsage ? analyseUsage(parseIpo(new Uint8Array(bytes))) : undefined,
+    uiOnly: opts.uiOnly === true,
+    headers: opts.headers === true,
   });
 
   const yaml = patchToYaml(doc);
@@ -73,7 +82,8 @@ export function runPatchInit(file: string, opts: InitFlags): void {
   writeFileSync(outputPath, yaml, 'utf8');
 
   console.log(chalk.green(`Wrote ${chalk.cyan(outputPath)}`));
-  console.log(chalk.gray(`  ${doc.patches.length} entries (types: ${types.join(', ')})`));
+  console.log(chalk.gray(`  ${doc.patches.length} entries (types: ${types.join(', ')}${opts.uiOnly ? ', ui only' : ''})`));
+  if (doc.headers) console.log(chalk.gray(`  ${doc.headers.length} header strings (menu item labels, LINE names)`));
   console.log(chalk.gray(`  original sha256: ${doc.original.checksum.value}`));
 
   // Stock INPA always reads .ipo strings as cp1252 — see
@@ -151,6 +161,7 @@ export function runPatchApply(file: string, patchPaths: string[], opts: ApplyFla
     const display = typeof value === 'string' ? JSON.stringify(value) : String(value);
     console.log(chalk.gray(`  const[${idx}] = ${display}`));
   }
+  for (const [key, value] of result.effectiveHeaderEdits) console.log(chalk.gray(`  ${key} = ${JSON.stringify(value)}`));
 
   if (opts.dryRun) {
     console.log(chalk.gray('--dry-run: not writing output'));

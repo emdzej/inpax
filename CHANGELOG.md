@@ -6,6 +6,21 @@ Format follows [Keep a Changelog](https://keepachangelog.com); the project
 follows [Semantic Versioning](https://semver.org) loosely — minor version
 bumps may carry new features and small breaking changes until 1.0.
 
+## [Unreleased]
+
+### Added
+
+- **`inpax patch`: menu item labels and LINE names.** A patch's new
+  `headers:` list changes the block-header strings the keys and lines
+  show (`kind: menu_item` / `line`, the parent menu or screen, the
+  slot or index). Labels may change length. `patch init --headers`
+  lists them; `apply` checks each exists and encodes in the target
+  codepage.
+- **`inpax patch init --usage` / `--ui-only`.** Each string's use from
+  an analysis of the bytecode: `ui`, `api` (EDIABAS names, compared
+  values, paths), `fixed` or `none`, with the calls it reaches — so a
+  translation patch can leave job and result names alone.
+
 ## [0.13.1] — 2026-11-29
 
 ### Fixed

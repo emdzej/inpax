@@ -100,6 +100,9 @@ patchCommand
     'string',
   )
   .option('--with-notes', 'add per-entry notes with offset/length info', false)
+  .option('--usage', "note each string's usage: ui / api / fixed / none, the calls it reaches, where it's loaded", false)
+  .option('--ui-only', 'only the strings that reach nothing but on-screen text (implies --usage)', false)
+  .option('--headers', 'also list the menu item labels and LINE names (block headers, not constants)', false)
   .option('--location <name>', 'install-tree label (inpa, nfs, ncsexpert, …)', 'unknown')
   .option('--description <text>', 'free-form description carried in the patch')
   .action((file: string, opts) => {

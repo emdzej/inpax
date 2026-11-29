@@ -9,8 +9,10 @@
 import type { WalkResult } from '../lib/walker.js';
 import { computeChecksum } from './checksum.js';
 import { constantTypeFor } from './value-type.js';
+import { usageNote, type ConstUsage } from './usage.js';
 import type {
   ConstantType,
+  HeaderEntry,
   PatchDocument,
   PatchEntry,
   PatchValue,
@@ -47,6 +49,14 @@ export interface InitOptions {
   withNotes?: boolean;
   /** Optional free-form description carried in the patch document. */
   description?: string;
+  /**
+   * Each string's usage (usage.ts): written into its notes, and with
+   * `uiOnly` only the `ui` strings are kept.
+   */
+  usage?: ReadonlyMap<number, ConstUsage>;
+  uiOnly?: boolean;
+  /** Also list the menu item labels and LINE names (`headers`). */
+  headers?: boolean;
 }
 
 /**
@@ -72,10 +82,21 @@ export function initPatch(walk: WalkResult, options: InitOptions): PatchDocument
       type: ct,
       value: c.value as PatchValue,
     };
-    if (options.withNotes) {
-      entry.notes = `const[${c.index}] at offset 0x${c.offset.toString(16)} (${c.byteLength} bytes)`;
-    }
+    const u = ct === 'string' ? options.usage?.get(c.index) : undefined;
+    if (options.uiOnly && ct === 'string' && u?.kind !== 'ui') continue;
+    const notes: string[] = [];
+    if (options.withNotes) notes.push(`const[${c.index}] at offset 0x${c.offset.toString(16)} (${c.byteLength} bytes)`);
+    if (options.usage && ct === 'string') notes.push(usageNote(u));
+    if (notes.length) entry.notes = notes.join('\n');
     patches.push(entry);
+  }
+
+  const headers: HeaderEntry[] = [];
+  if (options.headers) {
+    for (const h of walk.headers ?? []) {
+      if (!h.value) continue; // an item without a label: nothing to translate
+      headers.push({ kind: h.kind, parent: h.parent, slot: h.slot, value: h.value });
+    }
   }
 
   return {
@@ -89,5 +110,6 @@ export function initPatch(walk: WalkResult, options: InitOptions): PatchDocument
     description: options.description,
     created_at: new Date().toISOString(),
     patches,
+    ...(headers.length ? { headers } : {}),
   };
 }
