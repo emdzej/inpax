@@ -52,23 +52,8 @@ export class Lexer {
     let value = '';
     while (!this.eof() && this.peek() !== '"') {
       const ch = this.peek();
-      if (ch === '\\') {
-        raw += ch;
-        this.advance();
-        const esc = this.peek();
-        raw += esc;
-        this.advance();
-        switch (esc) {
-          case 'n': value += '\n'; break;
-          case 'r': value += '\r'; break;
-          case 't': value += '\t'; break;
-          case '\\': value += '\\'; break;
-          case '"': value += '"'; break;
-          case '0': value += '\0'; break;
-          default: value += esc;
-        }
-        continue;
-      }
+      // No escapes: INPACOMP keeps a backslash as it is ("..\CFGDAT\INPA.INI",
+      // "..\inpa\bin\na_sensor_id" in BMW's IPOs).
       if (ch === '\n') {
         throw new LexError('unterminated string literal', startLine, startCol);
       }

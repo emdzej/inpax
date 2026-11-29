@@ -279,7 +279,7 @@ function encodeImportDescriptor(imp: ImportDecl): string {
       returnMarker = '%' + paramChar(p, true);
       continue;
     }
-    params += paramChars(p);
+    params += paramChars(p, imp.is32);
   }
   return `${fullLib}:${conv}.${params}${returnMarker ?? '%'}`;
 }
@@ -310,11 +310,13 @@ function canonicalConvention(is32: boolean, src: string, imp: ImportDecl): strin
   return is32 ? letter : letter.toUpperCase();
 }
 
-function paramChars(p: ParameterDecl): string {
+function paramChars(p: ParameterDecl, is32: boolean): string {
   if (p.type.name === 'structure') {
-    // Structures occupy two slots in the descriptor (pointer + len),
-    // always lower-case regardless of direction.
-    return 'tl';
+    // Structures occupy two slots in the descriptor (pointer + len). In
+    // import32 the length's letter is upper case for out/inout, as INPACOMP
+    // writes it; 16-bit imports keep it lower case. kernel32 OpenFile's
+    // "inout: structure ReOpenBuff" in BMW's IPOs: c.stLi%I (632), P.stli%I (78).
+    return is32 && (p.direction === 'out' || p.direction === 'inout') ? 'tL' : 'tl';
   }
   return paramChar(p, false);
 }

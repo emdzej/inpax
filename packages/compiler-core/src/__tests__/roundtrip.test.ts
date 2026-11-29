@@ -621,7 +621,7 @@ inpaexit() {}
     const descriptor = ipo.constants.values.find(
       (c) => typeof c.value === 'string' && c.value.includes('OpenFile'),
     );
-    expect(descriptor?.value).toBe('kernel32::OpenFile:c.stli%I');
+    expect(descriptor?.value).toBe('kernel32::OpenFile:c.stLi%I'); // as in BMW's IPOs (632 of them)
   });
 
   it('encodes 16-bit `import` with uppercase convention letter', () => {

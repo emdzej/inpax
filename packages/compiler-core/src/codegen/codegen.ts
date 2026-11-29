@@ -1,4 +1,4 @@
-import { AluOp, Opcode, Scope, SystemFunction, ValueType } from '@emdzej/inpax-core';
+import { AluOp, Opcode, Scope, SystemFunction, ValueType, systemFunctions } from '@emdzej/inpax-core';
 import {
   AssignExpr, BinaryExpr, BinaryOperator, BlockStmt, BoolLiteral, CallExpr,
   ExprStmt, Expression, ForStmt, FunctionDecl, IdentExpr, IfStmt, IntLiteral,
@@ -121,6 +121,17 @@ const SYSTEM_FN_LOOKUP: Map<string, number> = (() => {
   const m = new Map<string, number>();
   for (const [name, value] of Object.entries(SystemFunction)) {
     if (typeof value === 'number') m.set(name.toLowerCase(), value);
+  }
+  return m;
+})();
+
+/** Each system function's parameter directions, from its signature in core
+ * ("(out: bool rc, out: int ResultInt, in: string ApiResult, …)"). */
+const SYSTEM_FN_DIRECTIONS: Map<number, ('in' | 'out' | 'inout')[]> = (() => {
+  const m = new Map<number, ('in' | 'out' | 'inout')[]>();
+  for (const f of systemFunctions) {
+    const dirs = [...f.signature.matchAll(/\b(inout|out|in):/g)].map((x) => x[1] as 'in' | 'out' | 'inout');
+    m.set(f.id, dirs);
   }
   return m;
 })();
@@ -646,9 +657,15 @@ export class Codegen {
     }
     const sysId = SYSTEM_FN_LOOKUP.get(expr.callee.toLowerCase());
     if (sysId !== undefined) {
-      // For stage 2a: only support all-`in:` system functions. Push
-      // each arg as a value.
-      for (const arg of expr.args) this.emitExpression(out, arg);
+      // `in:` arguments as values; `out:` / `inout:` ones as refs to the
+      // variable, as INPACOMP does (INP1apiResultInt(rc, wert, …) pushes
+      // PUSHREF for rc and wert).
+      const dirs = SYSTEM_FN_DIRECTIONS.get(sysId) ?? [];
+      expr.args.forEach((arg, i) => {
+        const dir = dirs[i] ?? 'in';
+        if (dir === 'in') this.emitExpression(out, arg);
+        else this.emitOutArg(out, arg, { direction: dir, line: arg.line, column: arg.column } as ParameterDecl);
+      });
       out.push(callSystem(sysId));
       return;
     }
@@ -763,7 +780,11 @@ export class Codegen {
     }
     const scope = local ? Scope.Local : Scope.Global;
     const slot = local ? local.slot : global!.slot;
-    out.push(pushRefStore(scope, slot));
+    // A ref parameter passed on: its slot already holds the caller's ref,
+    // so it goes as it is (LOAD), as INPACOMP does (BMW_STD.H's fileexist:
+    // StructureInt(GlobalBuffer, 2, ErrorCode) → LOAD local[1]).
+    if (local && isRefParam(local)) out.push(load(Scope.Local, slot));
+    else out.push(pushRefStore(scope, slot));
   }
 
   // ============ Helpers ============
