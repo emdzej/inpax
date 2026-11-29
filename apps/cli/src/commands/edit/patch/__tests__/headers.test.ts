@@ -19,6 +19,12 @@ show(in: string label)
   ftextout(label, 3, 0, 0, 0);
 }
 
+pick(out: string r)
+{
+  r = "Gewählt";
+  ftextout(r, 4, 0, 0, 0);
+}
+
 MENU m_main()
 {
   INIT {
@@ -38,10 +44,13 @@ SCREEN s_main()
     INPAapiResultText(wert, "STAT_WERT", 1, "");
     if (wert == "OKAY") ftextout("in Ordnung", 2, 0, 0, 0);
     show("Hilfe" + " anzeigen");
+    pick(wahl);
+    if (wahl == "x") ftextout("!", 5, 0, 0, 0);
   }
 }
 
 string wert = "";
+string wahl = "";
 
 inpainit()
 {
@@ -128,6 +137,9 @@ describe('usage', () => {
     expect(kind('STAT_WERT')).toBe('api');
     expect(kind('OKAY')).toBe('api'); // compared
     expect(kind('TESTSG')).toBe('api'); // a global passed to INPAapiJob
+  });
+  it("a string written into an out parameter and compared by the caller is api", () => {
+    expect(kind('Gewählt')).toBe('api');
   });
   it("follows concatenation into a user function's parameter", () => {
     expect(kind('Hilfe')).toBe('ui');

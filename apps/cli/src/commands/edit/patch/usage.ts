@@ -151,6 +151,9 @@ export function analyseUsage(ipo: IpoFile): Map<number, ConstUsage> {
               const dst = `l:${name}:${i}`;
               for (const c of it.c) add(toVar, c, dst);
               for (const v of vars) add(varToVar, v, dst);
+              // a by-reference argument is an out parameter too: what the
+              // callee writes into it reaches whatever the caller does with it
+              if (it.ref) add(varToVar, dst, it.ref);
               return;
             }
             if (name in STR_FN) {
