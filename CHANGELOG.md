@@ -6,6 +6,23 @@ Format follows [Keep a Changelog](https://keepachangelog.com); the project
 follows [Semantic Versioning](https://semver.org) loosely — minor version
 bumps may carry new features and small breaking changes until 1.0.
 
+## [0.13.1] — 2026-11-29
+
+### Fixed
+
+- **inpax-web editor: files did not open.** Documents opened from the
+  install, an opened folder or drafts showed the empty editor state —
+  the auto-detected compile target was overwritten with `undefined`
+  and the toolbar failed to render.
+- **Line endings preserved.** CRLF sources (all BMW-shipped `.ips`)
+  are edited as LF and written back with their original line endings;
+  unedited files no longer show a stale "(outdated)" compile.
+- **Save copy** opens the copy in its own tab instead of retargeting
+  the original.
+- **Headers** opened on their own no longer report a missing
+  `inpainit`; the Problems panel shows "header parses" and Run /
+  Download are disabled for them.
+
 ## [0.13.0] — 2026-11-29
 
 IPS compiler in the browser: inpax-web gains an Editor tab (CodeMirror 6)

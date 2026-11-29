@@ -1,6 +1,6 @@
 {
   "name": "@emdzej/inpax-cli",
-  "version": "0.13.0",
+  "version": "0.13.1",
   "description": "inpax CLI — decompile, run, compile, edit, and patch INPA scripts.",
   "type": "module",
   "bin": {
