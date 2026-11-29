@@ -6,6 +6,53 @@ Format follows [Keep a Changelog](https://keepachangelog.com); the project
 follows [Semantic Versioning](https://semver.org) loosely — minor version
 bumps may carry new features and small breaking changes until 1.0.
 
+## [0.13.0] — 2026-11-29
+
+IPS compiler in the browser: inpax-web gains an Editor tab (CodeMirror 6)
+with target-aware highlighting, completion and system-function help, and
+the compiler learns an experimental NCS Expert (IPO v1) target.
+
+### Added
+
+- **IPS editor in inpax-web** (Editor tab, also reachable from the
+  install picker without an install). CodeMirror 6 with IPS
+  highlighting, completion (keywords, block snippets, system
+  functions, symbols from the program and its `#include`s, locals),
+  hover help and a signature hint for the argument under the cursor.
+  The live compile powers the inline lint and the Problems panel, with
+  errors in headers mapped to their `#include` line. Compile, Download
+  `.IPO`, Save `.IPO` next to the source, and ▶ Run in the existing
+  runner (INPA target). Sources: install CFGDAT / SGDAT /
+  NCSEXPER/SGDAT (read-only), an opened folder or single file (read /
+  write via File System Access), and autosaved drafts in OPFS. Files
+  are read and written as cp1252. Loaded lazily as its own chunk.
+- **Compile targets** in `@emdzej/inpax-compiler-core`: `inpa`
+  (IPO v5, INPA.H slots, `inpainit`/`inpaexit`) and `ncs` (IPO v1.2,
+  CABI.H slots, `cabimain`/`cabiexit`, **experimental**). The v1 writer
+  is the inverse of the parser's v1→v5 tables. TestCDHFehler,
+  cabiexit and the startup/shutdown blocks match NCSEXPER's A_ACC.ipo
+  instruction for instruction. v1 rejects `byte`, LOGTABLE, SCREEN,
+  MENU and STATEMACHINE with a source position. CLI: `inpax compile
+  -t ncs`.
+- **Browser entry** `@emdzej/inpax-compiler-core/browser` (no Node
+  imports), `compileSource()` returning diagnostics mapped back
+  through `#include` expansion, and `collectIncludes()` for hosts with
+  async file access.
+- **System-function help data** in `@emdzej/inpax-core`
+  (`inpaSystemFunctionDocs`, 152/159 functions from the INPA V2.2 user
+  doc; `ncsSystemFunctions`, the 99-slot CABI table from ncsx).
+  Regenerate with `packages/core/scripts/gen-system-function-docs.mjs`.
+
+### Fixed
+
+- **compiler:** a local with a literal initializer gets its slot from
+  `LOAD const` typed as the local, not `ALLOC` + store. An integer
+  literal takes the byte/long/real type of the variable, assignment
+  target or parameter it pairs with. These match INPACOMP and CABI.
+  Functions identical to BMW's compiled IPOs went from 5/19 to 15/19
+  (startus) and 16/19 (startger); the remaining differences are a
+  locally modified source, INPACOMP's function-ID gaps, and `trimstr`.
+
 ## [0.12.0] — 2026-07-06
 
 Adopts [ediabasx 0.8.0](https://github.com/emdzej/ediabasx/releases/tag/0.8.0)

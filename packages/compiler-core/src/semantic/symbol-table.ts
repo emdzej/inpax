@@ -1,4 +1,5 @@
 import { ValueType } from '@emdzej/inpax-core';
+import { getTarget, type TargetProfile } from '../target.js';
 import {
   FunctionDecl, GlobalDecl, ImportDecl, LineDecl, LocalDecl, MenuDecl,
   MenuItemDecl, ParameterDecl, ParamDirection, Program, ScreenDecl,
@@ -122,7 +123,8 @@ export function typeNameToValueType(name: ValueTypeName): ValueType {
   return TYPE_MAP[name];
 }
 
-export function analyze(program: Program): SymbolTable {
+export function analyze(program: Program, target: TargetProfile = getTarget('inpa')): SymbolTable {
+  checkTargetFeatures(program, target);
   // --- Globals ---
   // Slot 0 is reserved for the implicit "void" global the runtime
   // expects (see docs/ipo-file-structure.md → Global Variables).
@@ -144,7 +146,10 @@ export function analyze(program: Program): SymbolTable {
   }
 
   // --- Functions ---
-  // We need inpainit/inpaexit present; both are mandatory per docs.
+  // The target's entry/exit pair (inpainit/inpaexit for INPA,
+  // cabimain/cabiexit for NCS) is mandatory and takes IDs 2/3.
+  const initLower = target.initName.toLowerCase();
+  const exitLower = target.exitName.toLowerCase();
   let inpainit: FunctionInfo | undefined;
   let inpaexit: FunctionInfo | undefined;
   const functions = new Map<string, FunctionInfo>();
@@ -158,9 +163,9 @@ export function analyze(program: Program): SymbolTable {
     }
     let id: number;
     const lower = fn.name.toLowerCase();
-    if (lower === 'inpainit') {
+    if (lower === initLower) {
       id = FUNC_ID_INPAINIT;
-    } else if (lower === 'inpaexit') {
+    } else if (lower === exitLower) {
       id = FUNC_ID_INPAEXIT;
     } else {
       id = nextUserId++;
@@ -168,16 +173,16 @@ export function analyze(program: Program): SymbolTable {
     const info = buildFunctionInfo(id, fn);
     functions.set(fn.name, info);
     functionsById.set(id, info);
-    if (lower === 'inpainit') inpainit = info;
-    else if (lower === 'inpaexit') inpaexit = info;
+    if (lower === initLower) inpainit = info;
+    else if (lower === exitLower) inpaexit = info;
     else userFunctions.push(info);
   }
 
   if (!inpainit) {
-    throw new SemanticError("missing required function 'inpainit'", 1, 1);
+    throw new SemanticError(`missing required function '${target.initName}'`, 1, 1);
   }
   if (!inpaexit) {
-    throw new SemanticError("missing required function 'inpaexit'", 1, 1);
+    throw new SemanticError(`missing required function '${target.exitName}'`, 1, 1);
   }
 
   // --- Screens / Menus / State machines / Logic tables ---
@@ -415,5 +420,43 @@ function walkStatement(stmt: Statement, visit: (decl: LocalDecl) => void): void 
       // Other statement kinds (ExprStmt, ReturnStmt, BreakStmt,
       // ContinueStmt) cannot introduce locals.
       break;
+  }
+}
+
+/**
+ * Reject constructs the target's IPO format can't represent, with the
+ * source position of the first offender. NCS (v1) has no BYTE type and
+ * no LOGTABLE opcode, and CABI.H has no way to activate screens, menus
+ * or state machines.
+ */
+function checkTargetFeatures(program: Program, target: TargetProfile): void {
+  const f = target.features;
+  const reject = (what: string, pos: { line: number; column: number }): never => {
+    throw new SemanticError(`${what} not supported by target ${target.label}`, pos.line, pos.column);
+  };
+  if (!f.screens && program.screens[0]) reject('SCREEN', program.screens[0]);
+  if (!f.menus && program.menus[0]) reject('MENU', program.menus[0]);
+  if (!f.stateMachines && program.stateMachines[0]) reject('STATEMACHINE', program.stateMachines[0]);
+  if (!f.logicTables && program.logicTables[0]) reject('LOGTABLE', program.logicTables[0]);
+  if (!f.byteType) {
+    // Walk every declaration outside import signatures (native calls
+    // take whatever the DLL expects; the descriptor carries no VM type).
+    const visit = (node: unknown): void => {
+      if (!node || typeof node !== 'object') return;
+      if (Array.isArray(node)) {
+        for (const n of node) visit(n);
+        return;
+      }
+      const n = node as { kind?: string; type?: { name?: string }; line?: number; column?: number };
+      if (n.kind === 'ImportDecl') return;
+      if (
+        (n.kind === 'GlobalDecl' || n.kind === 'ParameterDecl' || n.kind === 'LocalDecl') &&
+        n.type?.name === 'byte'
+      ) {
+        reject("type 'byte'", { line: n.line ?? 1, column: n.column ?? 1 });
+      }
+      for (const v of Object.values(node)) if (v && typeof v === 'object') visit(v);
+    };
+    visit(program);
   }
 }

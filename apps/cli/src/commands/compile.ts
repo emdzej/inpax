@@ -16,6 +16,7 @@ import {
 
 interface CompileFlags {
   output?: string;
+  target?: string;
   include?: string[];
   encoding?: string;
   continue?: boolean;
@@ -40,6 +41,11 @@ export const compileCommand = new Command('compile')
     'source-file encoding (default cp1252; e.g. cp1250, cp1251, latin1, utf-8)',
     DEFAULT_SOURCE_ENCODING,
   )
+  .option(
+    '-t, --target <target>',
+    'runtime the IPO is for: inpa (IPO v5, INPA.H) or ncs (IPO v1, CABI.H — experimental)',
+    'inpa',
+  )
   .option('--continue', 'keep compiling remaining files after one fails')
   .option('-v, --verbose', 'print extra info to stderr')
   .action((files: string[], opts: CompileFlags) => {
@@ -47,6 +53,11 @@ export const compileCommand = new Command('compile')
     const encoding = opts.encoding ?? DEFAULT_SOURCE_ENCODING;
     if (!isEncodingSupported(encoding)) {
       console.error(chalk.red(`error: unknown source encoding: ${encoding}`));
+      process.exit(2);
+    }
+    const compileTarget = opts.target ?? 'inpa';
+    if (compileTarget !== 'inpa' && compileTarget !== 'ncs') {
+      console.error(chalk.red(`error: unknown target: ${compileTarget} (expected inpa or ncs)`));
       process.exit(2);
     }
     const isBatch = files.length > 1;
@@ -67,6 +78,7 @@ export const compileCommand = new Command('compile')
           filePath: inputPath,
           includePaths,
           encoding,
+          target: compileTarget,
         });
         writeFileSync(outputPath, bytes);
         okCount++;

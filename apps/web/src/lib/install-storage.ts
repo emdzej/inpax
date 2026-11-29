@@ -146,6 +146,58 @@ export async function requestHandlePermission(
   }
 }
 
+/* ── IPS editor folder (read/write) ─────────────────────────────── */
+
+const EDITOR_FOLDER_KEY = "ips-editor-folder";
+
+/** Persist the IPS editor's working folder. Same store as the install root, separate key. */
+export async function saveEditorFolderHandle(handle: FileSystemDirectoryHandle | null): Promise<void> {
+  try {
+    const db = await openDb();
+    await new Promise<void>((resolve, reject) => {
+      const store = db.transaction(STORE_NAME, "readwrite").objectStore(STORE_NAME);
+      const req = handle ? store.put(handle, EDITOR_FOLDER_KEY) : store.delete(EDITOR_FOLDER_KEY);
+      req.onsuccess = () => resolve();
+      req.onerror = () => reject(req.error);
+    });
+    db.close();
+  } catch (err) {
+    console.warn("[inpax-web/install-storage] save editor folder failed:", err);
+  }
+}
+
+export async function loadEditorFolderHandle(): Promise<FileSystemDirectoryHandle | null> {
+  if (typeof indexedDB === "undefined") return null;
+  try {
+    const db = await openDb();
+    const handle = await new Promise<FileSystemDirectoryHandle | null>((resolve, reject) => {
+      const req = db.transaction(STORE_NAME, "readonly").objectStore(STORE_NAME).get(EDITOR_FOLDER_KEY);
+      req.onsuccess = () => resolve((req.result as FileSystemDirectoryHandle) ?? null);
+      req.onerror = () => reject(req.error);
+    });
+    db.close();
+    return handle;
+  } catch (err) {
+    console.warn("[inpax-web/install-storage] load editor folder failed:", err);
+    return null;
+  }
+}
+
+/** Read/write permission for the editor folder; `request` must run inside a user gesture. */
+export async function editorFolderPermission(
+  handle: FileSystemDirectoryHandle,
+  request: boolean,
+): Promise<PermissionState> {
+  const h = handle as unknown as HandleWithPermissions;
+  const fn = request ? h.requestPermission : h.queryPermission;
+  if (!fn) return "prompt";
+  try {
+    return await fn.call(handle, { mode: "readwrite" });
+  } catch {
+    return request ? "denied" : "prompt";
+  }
+}
+
 /* ── Remote VFS URL persistence (no permission grants needed) ────── */
 
 import { isEmbedded, embeddedEndpoints } from "./embedded";

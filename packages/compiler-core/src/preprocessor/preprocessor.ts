@@ -1,6 +1,13 @@
-import { readFileSync, readdirSync } from 'node:fs';
-import { dirname, isAbsolute, resolve as resolvePath } from 'node:path';
-import { DEFAULT_SOURCE_ENCODING, decodeBytes } from '../encoding.js';
+/**
+ * INPA preprocessor — handles `#include` and `#pragma`. Comments are
+ * left intact for the lexer to skip.
+ *
+ * Browser-safe: file access goes through the injected `fileReader` /
+ * `listDir` hooks and path handling through `path` (POSIX by default).
+ * The Node entry point (`src/index.ts`) wires these to `node:fs` /
+ * `node:path`; browser hosts pre-load the include closure into memory
+ * (see `collectIncludes`) and pass a map-backed reader.
+ */
 
 export class PreprocessorError extends Error {
   constructor(
@@ -13,6 +20,39 @@ export class PreprocessorError extends Error {
   }
 }
 
+/** Minimal path operations the preprocessor needs. */
+export interface PathOps {
+  isAbsolute(p: string): boolean;
+  dirname(p: string): string;
+  /** Resolve `segments` left-to-right into an absolute, normalised path. */
+  resolve(...segments: string[]): string;
+}
+
+/** POSIX path ops with no Node dependency. Paths are `/`-separated. */
+export const posixPath: PathOps = {
+  isAbsolute: (p) => p.startsWith('/'),
+  dirname: (p) => {
+    const norm = p.replace(/\\/g, '/');
+    const i = norm.lastIndexOf('/');
+    if (i < 0) return '.';
+    if (i === 0) return '/';
+    return norm.slice(0, i);
+  },
+  resolve: (...segments) => {
+    let parts: string[] = [];
+    for (const seg of segments) {
+      const s = seg.replace(/\\/g, '/');
+      if (s.startsWith('/')) parts = [];
+      for (const part of s.split('/')) {
+        if (part === '' || part === '.') continue;
+        if (part === '..') parts.pop();
+        else parts.push(part);
+      }
+    }
+    return '/' + parts.join('/');
+  },
+};
+
 export interface PreprocessOptions {
   /**
    * Absolute path of the source file being compiled. When set, the
@@ -23,16 +63,35 @@ export interface PreprocessOptions {
   /** Additional roots to search for `#include` after the current dir. */
   includePaths?: string[];
   /**
-   * Source encoding for the default disk `fileReader`. Defaults to
-   * `cp1252`. Ignored when `fileReader` is overridden — a custom
-   * reader is responsible for decoding the bytes it returns.
+   * Source encoding for the Node entry's default disk reader. Ignored
+   * here — a custom `fileReader` does its own decoding.
    */
   encoding?: string;
-  /**
-   * Filesystem override — primarily for tests. Map paths to file
-   * contents instead of touching disk.
-   */
+  /** Returns the decoded file at `absPath`, or `undefined` if absent. */
   fileReader?: (absPath: string) => string | undefined;
+  /**
+   * Lists entry names in `dir` — enables the case-insensitive include
+   * fallback (`#include "BMW_STD.H"` vs on-disk `bmw_std.h`).
+   */
+  listDir?: (dir: string) => readonly string[] | undefined;
+  /** Path semantics; defaults to `posixPath`. */
+  path?: PathOps;
+}
+
+/** Where a line of preprocessed output came from. */
+export interface SourceOrigin {
+  /** Absolute path of the originating file, or `<source>`. */
+  readonly file: string;
+  /** 1-based line within that file. */
+  readonly line: number;
+}
+
+export interface PreprocessResult {
+  readonly text: string;
+  /** `origins[i]` is the origin of output line `i + 1`. */
+  readonly origins: readonly SourceOrigin[];
+  /** Every file pulled in via `#include`, in first-use order. */
+  readonly includes: readonly string[];
 }
 
 const INCLUDE_RE = /^\s*#\s*include\s+"([^"]+)"\s*$/;
@@ -40,26 +99,30 @@ const ANGLE_INCLUDE_RE = /^\s*#\s*include\s+<([^>]+)>\s*$/;
 const PRAGMA_RE = /^\s*#\s*pragma\b/;
 const OTHER_DIRECTIVE_RE = /^\s*#/;
 
-/**
- * INPA preprocessor — handles `#include` and `#pragma`. Comments are
- * left intact for the lexer to skip. Line numbers within the merged
- * stream are useful enough for diagnostics; mapping back to the
- * originating file can be layered on later via `# <line> <file>`
- * directives.
- */
+/** Include names referenced by `source` (no resolution). */
+export function scanIncludes(source: string): string[] {
+  const out: string[] = [];
+  for (const raw of source.split('\n')) {
+    const m = raw.match(INCLUDE_RE) ?? raw.match(ANGLE_INCLUDE_RE);
+    if (m) out.push(m[1]);
+  }
+  return out;
+}
+
 export class Preprocessor {
   private readonly includePaths: string[];
   private readonly fileReader: (path: string) => string | undefined;
+  private readonly listDir?: (dir: string) => readonly string[] | undefined;
+  private readonly path: PathOps;
   /** Stack of files currently being included — used for cycle detection. */
   private readonly stack: string[] = [];
+  private readonly includes: string[] = [];
 
   constructor(options: PreprocessOptions = {}) {
-    this.includePaths = (options.includePaths ?? []).map((p) =>
-      resolvePath(p),
-    );
-    const encoding = options.encoding ?? DEFAULT_SOURCE_ENCODING;
-    this.fileReader =
-      options.fileReader ?? ((path: string) => defaultFileReader(path, encoding));
+    this.path = options.path ?? posixPath;
+    this.includePaths = (options.includePaths ?? []).map((p) => this.path.resolve(p));
+    this.fileReader = options.fileReader ?? (() => undefined);
+    this.listDir = options.listDir;
   }
 
   /**
@@ -67,11 +130,24 @@ export class Preprocessor {
    * resolved relative to it first (then `includePaths`).
    */
   process(source: string, filePath?: string): string {
-    const absPath = filePath ? resolvePath(filePath) : '<source>';
-    return this.processSource(source, absPath);
+    return this.run(source, filePath).text;
   }
 
-  private processSource(source: string, absPath: string): string {
+  /** Like `process`, plus the per-line origin map and include list. */
+  run(source: string, filePath?: string): PreprocessResult {
+    const absPath = filePath ? this.path.resolve(filePath) : '<source>';
+    const lines: string[] = [];
+    const origins: SourceOrigin[] = [];
+    this.processSource(source, absPath, lines, origins);
+    return { text: lines.join('\n'), origins, includes: [...this.includes] };
+  }
+
+  private processSource(
+    source: string,
+    absPath: string,
+    out: string[],
+    origins: SourceOrigin[],
+  ): void {
     if (this.stack.includes(absPath)) {
       throw new PreprocessorError(
         `include cycle: ${[...this.stack, absPath].join(' -> ')}`,
@@ -82,121 +158,65 @@ export class Preprocessor {
     this.stack.push(absPath);
     try {
       const lines = source.split('\n');
-      const out: string[] = [];
       for (let i = 0; i < lines.length; i++) {
         const raw = lines[i];
+        const origin = { file: absPath, line: i + 1 };
         const m = raw.match(INCLUDE_RE) ?? raw.match(ANGLE_INCLUDE_RE);
         if (m) {
           const included = this.locate(m[1], absPath);
           if (!included) {
-            throw new PreprocessorError(
-              `cannot find include "${m[1]}"`,
-              absPath,
-              i + 1,
-            );
+            throw new PreprocessorError(`cannot find include "${m[1]}"`, absPath, i + 1);
           }
-          const content = this.fileReader(included.absPath);
+          const content = this.fileReader(included);
           if (content === undefined) {
-            throw new PreprocessorError(
-              `cannot read include "${included.absPath}"`,
-              absPath,
-              i + 1,
-            );
+            throw new PreprocessorError(`cannot read include "${included}"`, absPath, i + 1);
           }
-          out.push(this.processSource(content, included.absPath));
+          if (!this.includes.includes(included)) this.includes.push(included);
+          this.processSource(content, included, out, origins);
           continue;
         }
-        if (PRAGMA_RE.test(raw)) {
-          // Drop the pragma but keep the line number stable.
-          out.push('');
-          continue;
-        }
-        if (OTHER_DIRECTIVE_RE.test(raw)) {
-          // Unknown preprocessor directive — keep silent for now;
-          // INPACOMP tolerates several non-standard `#` directives in
-          // BMW-shipped headers and these aren't load-bearing.
-          out.push('');
-          continue;
-        }
-        out.push(raw);
+        // Pragmas and unknown directives are dropped (blank line keeps
+        // numbering stable). INPACOMP tolerates several non-standard
+        // `#` directives in BMW-shipped headers; none is load-bearing.
+        out.push(PRAGMA_RE.test(raw) || OTHER_DIRECTIVE_RE.test(raw) ? '' : raw);
+        origins.push(origin);
       }
-      return out.join('\n');
     } finally {
       this.stack.pop();
     }
   }
 
-  private locate(name: string, currentFile: string): { absPath: string } | undefined {
-    if (isAbsolute(name)) {
-      return this.fileReader(name) !== undefined ? { absPath: name } : undefined;
+  /** Absolute path of include `name` seen from `currentFile`, if found. */
+  locate(name: string, currentFile: string): string | undefined {
+    const p = this.path;
+    if (p.isAbsolute(name)) {
+      return this.fileReader(name) !== undefined ? name : undefined;
     }
-    const tried: string[] = [];
-
-    // 1. Current file's directory
-    if (currentFile !== '<source>') {
-      const candidate = resolvePath(dirname(currentFile), name);
-      tried.push(candidate);
-      if (this.fileReader(candidate) !== undefined) {
-        return { absPath: candidate };
-      }
-      // Header filenames in BMW scripts are sometimes upper/lowercase
-      // inconsistently (e.g. `BMW_STD.H` vs the on-disk `bmw_std.h`).
-      // Try a case-insensitive sibling match.
-      const ci = caseInsensitiveSibling(candidate);
-      if (ci && this.fileReader(ci) !== undefined) {
-        return { absPath: ci };
-      }
-    }
-    // 2. -I include roots
-    for (const root of this.includePaths) {
-      const candidate = resolvePath(root, name);
-      tried.push(candidate);
-      if (this.fileReader(candidate) !== undefined) {
-        return { absPath: candidate };
-      }
-      const ci = caseInsensitiveSibling(candidate);
-      if (ci && this.fileReader(ci) !== undefined) {
-        return { absPath: ci };
-      }
+    const roots: string[] = [];
+    if (currentFile !== '<source>') roots.push(p.dirname(currentFile));
+    roots.push(...this.includePaths);
+    for (const root of roots) {
+      const candidate = p.resolve(root, name);
+      if (this.fileReader(candidate) !== undefined) return candidate;
+      // Header filenames in BMW scripts are upper/lowercase
+      // inconsistently (`BMW_STD.H` vs on-disk `bmw_std.h`).
+      const ci = this.caseInsensitiveSibling(candidate);
+      if (ci && this.fileReader(ci) !== undefined) return ci;
     }
     return undefined;
   }
-}
 
-function defaultFileReader(absPath: string, encoding: string): string | undefined {
-  try {
-    // Read raw bytes and decode via iconv — Node's `readFileSync(p,
-    // 'utf-8')` silently corrupts every byte ≥ 0x80, which destroys
-    // German umlauts in cp1252-encoded BMW headers.
-    return decodeBytes(readFileSync(absPath), encoding);
-  } catch {
+  private caseInsensitiveSibling(absPath: string): string | undefined {
+    if (!this.listDir) return undefined;
+    const dir = this.path.dirname(absPath);
+    const target = absPath.slice(dir.length).replace(/^[/\\]/, '').toLowerCase();
+    const entries = this.listDir(dir);
+    if (!entries) return undefined;
+    for (const entry of entries) {
+      if (entry.toLowerCase() === target) return this.path.resolve(dir, entry);
+    }
     return undefined;
   }
-}
-
-/**
- * Look for a file in `dirname(absPath)` whose basename matches
- * `basename(absPath)` case-insensitively. INPA scripts in the wild are
- * inconsistent: a script writes `#include "BMW_STD.H"` (uppercase
- * legacy convention) but the file on a Unix filesystem is
- * `bmw_std.h`. We scan the directory once and pick the first match.
- *
- * Returns `undefined` if the directory doesn't exist or no entry
- * matches. Returns the original path unchanged if it exists exactly.
- */
-function caseInsensitiveSibling(absPath: string): string | undefined {
-  try {
-    const dir = dirname(absPath);
-    const target = absPath.slice(dir.length + 1).toLowerCase();
-    for (const entry of readdirSync(dir)) {
-      if (entry.toLowerCase() === target) {
-        return resolvePath(dir, entry);
-      }
-    }
-  } catch {
-    // dir doesn't exist or unreadable
-  }
-  return undefined;
 }
 
 export function preprocess(source: string, options: PreprocessOptions = {}): string {

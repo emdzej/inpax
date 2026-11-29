@@ -8,3 +8,18 @@
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+/* IPS editor syntax colours (lib/editor/ips-theme.ts). Aliases of the
+ * existing palette — the inpax accent (tailwind.config.ts accent /
+ * accent.muted) and the M identity colours — picking the variant that
+ * stays readable on each theme's surface. */
+@layer base {
+  :root {
+    --ips-accent: 29 78 216; /* accent.muted #1d4ed8 */
+    --ips-number: var(--m-dark);
+  }
+  .dark {
+    --ips-accent: 59 130 246; /* accent #3b82f6 */
+    --ips-number: var(--m-light);
+  }
+}

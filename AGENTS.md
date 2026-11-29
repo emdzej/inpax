@@ -49,7 +49,7 @@ provider).
 | `packages/ini-parser` | INPA `.ini` config parser (INPA.INI, EDIABAS.INI) |
 | `packages/logger` | pino-based structured logging, honours `INPAX_LOG_LEVEL` |
 | `apps/cli` | `inpax` terminal binary — TUI runtime + IPO toolchain subcommands |
-| `apps/web` | Browser SPA — Svelte 5 + Vite. Deploys to `inpax.bimmerz.app` |
+| `apps/web` | Browser SPA — Svelte 5 + Vite. Deploys to `inpax.bimmerz.app`. Editor tab (`src/components/editor/`, `src/lib/editor/`) = CodeMirror 6 IPS editor over `@emdzej/inpax-compiler-core/browser` |
 | `apps/inpax-compiler` | Headless `.ips → .ipo` compiler binary |
 | `apps/ipo-editor` | Ink-based TUI for editing constants inside compiled `.ipo` files; ships the **patch system** (init / apply / save-as-patch) |
 | `apps/bimmerz-bundler` | CLI that produces a curated zip of a BMW INPA install; OPFS-importable in inpax-web. Truncation bug fixed in 0.3.2 |

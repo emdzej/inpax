@@ -1,4 +1,5 @@
-import { BlockType, ValueType } from '@emdzej/inpax-core';
+import { BlockType, Opcode, TypeMarker, ValueType } from '@emdzej/inpax-core';
+import { getTarget, type TargetProfile } from '../target.js';
 import {
   CodegenResult, CompiledFunction, CompiledLogicTable, CompiledMenu,
   CompiledScreen, CompiledStateMachine,
@@ -10,8 +11,41 @@ import { ConstEntry } from '../codegen/constant-pool.js';
 import { Instruction, packInstruction } from '../codegen/encoding.js';
 import { ByteWriter } from './byte-writer.js';
 
-const HEADER_VERSION_HI = 0x05;
-const HEADER_VERSION_LO = 0x00;
+/*
+ * v1.x (NCSEXPER) vocabulary — the inverse of the parser's v1→v5
+ * tables in packages/parser/src/parser/ipo-parser.ts (sourced from
+ * NCSEXPER.EXE's constants writer FUN_0046b240, globals reader
+ * FUN_0046a9a0 and CInterpreter::DoInterpret FUN_0045d830). Codegen
+ * always produces canonical v5 values; the writer translates on the
+ * way out.
+ */
+const V5_TO_V1_OPCODE: Partial<Record<number, number>> = {
+  [Opcode.CALLE]: 0x0f,
+  [Opcode.RET]: 0x0d,
+  [Opcode.FRAME]: 0x0e,
+  [Opcode.PUSHIMM]: 0x10,
+};
+const V5_TO_V1_TYPE_MARKER: Partial<Record<number, number>> = {
+  [TypeMarker.Bool]: 0x50,
+  [TypeMarker.Int]: 0x51,
+  [TypeMarker.Real]: 0x52,
+  [TypeMarker.String]: 0x53,
+  [TypeMarker.Long]: 0x54,
+};
+/** Constant-block type bytes. */
+const V5_TO_V1_CONST_TYPE: Partial<Record<number, number>> = {
+  [ValueType.Bool]: 0x01,
+  [ValueType.Int]: 0x02,
+  [ValueType.Real]: 0x03,
+  [ValueType.String]: 0x04,
+  [ValueType.Long]: 0x05,
+};
+/** Global-block type bytes — constants' table plus void and the 4-byte handle slot. */
+const V5_TO_V1_GLOBAL_TYPE: Partial<Record<number, number>> = {
+  ...V5_TO_V1_CONST_TYPE,
+  [ValueType.Void]: 0x00,
+  [ValueType.ULong]: 0x06,
+};
 const HEADER_MAGIC = 'TEST-Infotext';
 const SEPARATOR = 0x0a;
 const BLOCK_MARKER = 0x00;
@@ -51,8 +85,41 @@ interface BlockOptions {
  */
 export class IpoWriter {
   private readonly w = new ByteWriter();
+  private readonly v1: boolean;
 
-  constructor(private readonly result: CodegenResult) {}
+  constructor(
+    private readonly result: CodegenResult,
+    private readonly target: TargetProfile = getTarget('inpa'),
+  ) {
+    this.v1 = target.format === 'v1';
+  }
+
+  /** Instruction word in the target's opcode / type-marker vocabulary. */
+  private encode(i: Instruction): number {
+    if (!this.v1) return packInstruction(i);
+    if (i.opcode === Opcode.LOGTABLE) {
+      throw new Error(`LOGTABLE has no encoding in IPO v1 (${this.target.label})`);
+    }
+    const opcode = V5_TO_V1_OPCODE[i.opcode] ?? i.opcode;
+    let op1 = i.op1;
+    if (i.opcode === Opcode.ALLOC || i.opcode === Opcode.PUSHIMM) {
+      const m = V5_TO_V1_TYPE_MARKER[op1];
+      if (m === undefined) {
+        throw new Error(`type marker 0x${op1.toString(16)} has no encoding in IPO v1 (${this.target.label})`);
+      }
+      op1 = m;
+    }
+    return packInstruction({ ...i, opcode, op1 });
+  }
+
+  private typeByte(type: number, table: Partial<Record<number, number>>, what: string): number {
+    if (!this.v1) return type;
+    const b = table[type];
+    if (b === undefined) {
+      throw new Error(`${what} of type ${ValueType[type] ?? type} has no encoding in IPO v1 (${this.target.label})`);
+    }
+    return b;
+  }
 
   write(): Uint8Array {
     this.writeHeader();
@@ -82,8 +149,8 @@ export class IpoWriter {
   }
 
   private writeHeader(): void {
-    this.w.u8(HEADER_VERSION_HI);
-    this.w.u8(HEADER_VERSION_LO);
+    this.w.u8(this.target.ipoVersion.hi);
+    this.w.u8(this.target.ipoVersion.lo);
     this.w.asciiBytes(HEADER_MAGIC);
     this.w.u8(SEPARATOR);
   }
@@ -110,13 +177,13 @@ export class IpoWriter {
       size: fn.instructions.length,
     });
     for (const i of fn.instructions) {
-      this.w.u32LE(packInstruction(i));
+      this.w.u32LE(this.encode(i));
     }
   }
 
   private writeInstructions(instructions: Instruction[]): void {
     for (const i of instructions) {
-      this.w.u32LE(packInstruction(i));
+      this.w.u32LE(this.encode(i));
     }
   }
 
@@ -293,7 +360,7 @@ export class IpoWriter {
       arg2: '',
       size: types.length,
     });
-    for (const t of types) this.w.u8(t);
+    for (const t of types) this.w.u8(this.typeByte(t, V5_TO_V1_GLOBAL_TYPE, 'global'));
   }
 
   private writeConstantData(): void {
@@ -311,7 +378,7 @@ export class IpoWriter {
   }
 
   private writeConstantValue(c: ConstEntry): void {
-    this.w.u8(c.type);
+    this.w.u8(this.typeByte(c.type, V5_TO_V1_CONST_TYPE, 'constant'));
     switch (c.type) {
       case ValueType.Bool:
         this.w.u8(c.value ? 1 : 0);
@@ -338,8 +405,8 @@ export class IpoWriter {
   }
 }
 
-export function writeIpo(result: CodegenResult): Uint8Array {
-  return new IpoWriter(result).write();
+export function writeIpo(result: CodegenResult, target?: TargetProfile): Uint8Array {
+  return new IpoWriter(result, target).write();
 }
 
 export function instructionBytes(instr: Instruction): number {

@@ -573,6 +573,20 @@
         <code class="text-muted">EDIABAS/</code>. We auto-discover the scripts
         (SGDAT, CFGDAT) and the SGBD files under EDIABAS/Ecu.
       </p>
+      <p class="max-w-md text-center text-sm text-faint">
+        Just writing scripts?
+        <button
+          type="button"
+          class="text-accent hover:underline"
+          onclick={() => {
+            app.tab = "editor";
+            app.view = "browse";
+          }}
+        >
+          Open the IPS editor
+        </button>
+        — without an install, <code class="text-muted">#include</code> resolves against a folder you open there.
+      </p>
 
       <!-- Heads-up about Chrome's File System Access API hiding `.ini`
            files from web pages on Windows. Without this rename

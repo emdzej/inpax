@@ -35,6 +35,15 @@
   import ConfigPanel from "./components/ConfigPanel.svelte";
   import ConnectSessionDialog from "./components/ConnectSessionDialog.svelte";
   import ThemeToggle from "./components/ThemeToggle.svelte";
+  /* The editor (CodeMirror + compiler) is a separate chunk, fetched the
+     first time the Editor tab opens — runner-only sessions never pay
+     for it. Kept mounted afterwards (see the pane markup below). */
+  let editorModule = $state<Promise<typeof import("./components/editor/IpsEditorView.svelte")> | null>(null);
+  $effect(() => {
+    if (app.tab === "editor" && !editorModule) {
+      editorModule = import("./components/editor/IpsEditorView.svelte");
+    }
+  });
 
   /**
    * Top-bar install-source pill — label + tooltip describing where
@@ -148,7 +157,7 @@
        install needed. Skip the InstallPicker gate and go straight
        to the browse view. Embedded mode still requires an install
        (SGBDs are read from the user-picked directory). -->
-  {#if app.view === "browse" && (app.install || app.config.mode === "client")}
+  {#if app.view === "browse" && (app.install || app.config.mode === "client" || app.tab === "editor")}
     <header class="flex items-center gap-4 border-b border-divider bg-surface px-4 py-2 text-sm">
       <span class="font-semibold text-accent">INPAX</span>
       <!-- Build version surfaced from package.json via Vite `define`.
@@ -190,6 +199,26 @@
           />
         </svg>
       </a>
+
+      <!-- Main-pane switch: run scripts vs. the IPS editor. Without an
+           install (and outside client mode) "Scripts" falls back to the
+           install picker via the view gate above. -->
+      <div class="flex rounded border border-rule text-xs" role="tablist" aria-label="Main pane">
+        {#each [["run", "Scripts"], ["editor", "Editor"]] as [id, label] (id)}
+          <button
+            type="button"
+            role="tab"
+            aria-selected={app.tab === id}
+            class="px-3 py-1 transition first:rounded-l last:rounded-r"
+            class:bg-elevated={app.tab === id}
+            class:text-accent={app.tab === id}
+            class:text-muted={app.tab !== id}
+            onclick={() => (app.tab = id as typeof app.tab)}
+          >
+            {label}
+          </button>
+        {/each}
+      </div>
 
       <!-- Right cluster: data-location pill, mode pill, Connect
            button. The pills carry concrete details in their
@@ -284,9 +313,26 @@
         </button>
       </div>
     {/if}
-    <div class="flex flex-1 overflow-hidden">
-      <IpoSidebar />
-      <IpoRunner />
+    <!-- Both panes stay mounted so switching to the editor doesn't
+         tear down a running script (and vice versa keeps undo history). -->
+    <div class="flex flex-1 overflow-hidden" class:hidden={app.tab !== "run"}>
+      {#if app.install || app.config.mode === "client"}
+        <IpoSidebar />
+        <IpoRunner />
+      {/if}
+    </div>
+    <div class="flex flex-1 overflow-hidden" class:hidden={app.tab !== "editor"}>
+      {#if editorModule}
+        {#await editorModule}
+          <div class="flex flex-1 items-center justify-center text-sm text-faint">Loading editor…</div>
+        {:then mod}
+          <mod.default />
+        {:catch err}
+          <div class="flex flex-1 items-center justify-center text-sm text-red-700 dark:text-red-300">
+            Could not load the editor: {String(err)}
+          </div>
+        {/await}
+      {/if}
     </div>
   {:else}
     <InstallPicker />

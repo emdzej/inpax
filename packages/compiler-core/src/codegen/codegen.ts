@@ -1,4 +1,5 @@
-import { AluOp, Opcode, Scope, SystemFunction, ValueType, systemFunctions } from '@emdzej/inpax-core';
+import { AluOp, Opcode, Scope, ValueType } from '@emdzej/inpax-core';
+import { findSystemFunction, getTarget, type TargetProfile } from '../target.js';
 import {
   AssignExpr, BinaryExpr, BinaryOperator, BlockStmt, BoolLiteral, CallExpr,
   ExprStmt, Expression, ForStmt, FunctionDecl, IdentExpr, IfStmt, IntLiteral,
@@ -8,7 +9,7 @@ import {
 import {
   FUNC_ID_INPAEXIT, FUNC_ID_INPAINIT, FUNC_ID_SHUTDOWN, FUNC_ID_STARTUP,
   FunctionInfo, GlobalInfo, ImportInfo, LocalInfo, SemanticError,
-  SymbolTable,
+  SymbolTable, typeNameToValueType,
 } from '../semantic/index.js';
 import { ConstantPool } from './constant-pool.js';
 import {
@@ -117,24 +118,20 @@ export interface CodegenResult {
   readonly shutdown: CompiledFunction;
 }
 
-const SYSTEM_FN_LOOKUP: Map<string, number> = (() => {
-  const m = new Map<string, number>();
-  for (const [name, value] of Object.entries(SystemFunction)) {
-    if (typeof value === 'number') m.set(name.toLowerCase(), value);
+/** Header parameter type (`byte`, `long`, `SCREEN`, …) as a ValueType, when it is a plain value type. */
+function headerTypeToValueType(t: string | undefined): ValueType {
+  switch (t?.toLowerCase()) {
+    case 'byte': return ValueType.Byte;
+    case 'long': return ValueType.Long;
+    case 'real': return ValueType.Real;
+    default: return ValueType.Void;
   }
-  return m;
-})();
+}
 
-/** Each system function's parameter directions, from its signature in core
- * ("(out: bool rc, out: int ResultInt, in: string ApiResult, …)"). */
-const SYSTEM_FN_DIRECTIONS: Map<number, ('in' | 'out' | 'inout')[]> = (() => {
-  const m = new Map<number, ('in' | 'out' | 'inout')[]>();
-  for (const f of systemFunctions) {
-    const dirs = [...f.signature.matchAll(/\b(inout|out|in):/g)].map((x) => x[1] as 'in' | 'out' | 'inout');
-    m.set(f.id, dirs);
-  }
-  return m;
-})();
+/** Numeric types an int literal is retyped to when paired with them. */
+function widenable(t: ValueType): ValueType | undefined {
+  return t === ValueType.Byte || t === ValueType.Long || t === ValueType.Real ? t : undefined;
+}
 
 function aluOpFor(op: BinaryOperator): AluOp {
   switch (op) {
@@ -165,8 +162,13 @@ export class Codegen {
   private readonly constants = new ConstantPool();
   /** Memoises the constant index for each import's descriptor string. */
   private readonly importDescriptorConst = new Map<string, number>();
+  /** Locals of the current function whose slot was created by their literal initializer. */
+  private readonly slotInitialised = new Set<LocalDecl>();
 
-  constructor(private readonly symbols: SymbolTable) {}
+  constructor(
+    private readonly symbols: SymbolTable,
+    private readonly target: TargetProfile = getTarget('inpa'),
+  ) {}
 
   compile(): CodegenResult {
     const userFunctions = this.symbols.userFunctions.map((fn) =>
@@ -336,7 +338,7 @@ export class Codegen {
     this.current = undefined;
     for (const g of this.symbols.globals) {
       if (!g.decl.initializer) continue;
-      this.emitExpression(out, g.decl.initializer);
+      this.emitOperand(out, g.decl.initializer, widenable(g.type));
       out.push(pushR(Scope.Global, g.slot));
       out.push(move());
     }
@@ -367,10 +369,24 @@ export class Codegen {
     const out: Instruction[] = [];
     // Reserve a stack slot for every declared local. Parameters live in
     // slots already pushed by the caller — only non-params need ALLOC.
-    // Initialisers are emitted lazily when their LocalDecl is visited
-    // inside the body, just like INPACOMP does.
+    // A top-level local initialised with a literal gets its slot from a
+    // `LOAD const` typed as the local instead (`int Style=0x4000;` →
+    // `LOAD const ; int = 16384`, `byte Null=0;` → `byte = 0`, as in
+    // BMW's startus.ipo and NCSEXPER's A_ACC.ipo). Other initialisers
+    // are emitted when their LocalDecl is visited in the body.
+    this.slotInitialised.clear();
+    const topLevelDecls = new Map<string, LocalDecl>();
+    for (const stmt of fn.decl.body) {
+      if (stmt.kind === 'LocalDecl') topLevelDecls.set(stmt.name, stmt);
+    }
     for (const local of fn.locals) {
-      if (local.direction === 'local') {
+      if (local.direction !== 'local') continue;
+      const decl = topLevelDecls.get(local.name);
+      const constIdx = decl?.initializer && this.literalConstFor(decl.initializer, local.type);
+      if (decl && constIdx !== undefined) {
+        out.push(load(Scope.Const, constIdx));
+        this.slotInitialised.add(decl);
+      } else {
         out.push(alloc(typeMarkerFor(local.type)));
       }
     }
@@ -418,8 +434,36 @@ export class Codegen {
     }
   }
 
+  /**
+   * Constant-pool index for a literal initializer coerced to the local's
+   * type, or `undefined` when it isn't a literal of a compatible kind.
+   */
+  private literalConstFor(expr: Expression, type: ValueType): number | undefined {
+    let e = expr;
+    let sign = 1;
+    if (e.kind === 'UnaryExpr' && e.operator === '-' && e.operand.kind !== 'UnaryExpr') {
+      sign = -1;
+      e = e.operand;
+    }
+    switch (e.kind) {
+      case 'IntLiteral':
+        if (type === ValueType.Byte || type === ValueType.Int || type === ValueType.Long || type === ValueType.Real) {
+          return this.constants.add(type, sign * e.value);
+        }
+        return undefined;
+      case 'RealLiteral':
+        return type === ValueType.Real ? this.constants.add(type, sign * e.value) : undefined;
+      case 'BoolLiteral':
+        return type === ValueType.Bool && sign === 1 ? this.constants.add(type, e.value) : undefined;
+      case 'StringLiteral':
+        return type === ValueType.String && sign === 1 ? this.constants.add(type, e.value) : undefined;
+      default:
+        return undefined;
+    }
+  }
+
   private emitLocalInit(out: Instruction[], decl: LocalDecl): void {
-    if (!decl.initializer) return;
+    if (!decl.initializer || this.slotInitialised.has(decl)) return;
     const local = this.requireLocal(decl.name, decl.line, decl.column);
     this.emitAssign(out, local, decl.initializer);
   }
@@ -429,7 +473,9 @@ export class Codegen {
     target: LocalInfo | GlobalInfo,
     value: Expression,
   ): void {
-    this.emitExpression(out, value);
+    // A bare integer literal takes the target's byte/long/real type
+    // (`chr = 9` with a byte chr → `byte = 9`, as INPACOMP emits).
+    this.emitOperand(out, value, widenable(target.type));
     if (isLocal(target) && isRefParam(target)) {
       // Writing to an `out:` / `inout:` parameter goes through the ref
       // descriptor the caller placed in our local slot — see
@@ -624,9 +670,27 @@ export class Codegen {
   }
 
   private emitBinary(out: Instruction[], expr: BinaryExpr): void {
-    this.emitExpression(out, expr.left);
-    this.emitExpression(out, expr.right);
+    // An integer literal opposite a variable takes the variable's
+    // numeric type, as INPACOMP does (`GlobalBuffer==0` with a long
+    // GlobalBuffer → `LOAD const ; long = 0` in BMW's startus.ipo).
+    this.emitOperand(out, expr.left, this.staticNumericType(expr.right));
+    this.emitOperand(out, expr.right, this.staticNumericType(expr.left));
     out.push(alu(aluOpFor(expr.operator)));
+  }
+
+  private emitOperand(out: Instruction[], expr: Expression, peer: ValueType | undefined): void {
+    if (peer !== undefined && expr.kind === 'IntLiteral' && !expr.wide) {
+      out.push(load(Scope.Const, this.constants.add(peer, expr.value)));
+      return;
+    }
+    this.emitExpression(out, expr);
+  }
+
+  /** Declared byte/long/real type of a plain variable reference; else undefined. */
+  private staticNumericType(expr: Expression): ValueType | undefined {
+    if (expr.kind !== 'IdentExpr') return undefined;
+    const t = this.lookupLocal(expr.name)?.type ?? this.symbols.globalsByName.get(expr.name)?.type;
+    return t === undefined ? undefined : widenable(t);
   }
 
   private emitAssignExpr(out: Instruction[], expr: AssignExpr): void {
@@ -655,22 +719,23 @@ export class Codegen {
       out.push(callExternal(this.descriptorConstIndex(importFn)));
       return;
     }
-    const sysId = SYSTEM_FN_LOOKUP.get(expr.callee.toLowerCase());
-    if (sysId !== undefined) {
+    const sysFn = findSystemFunction(this.target, expr.callee);
+    if (sysFn) {
       // `in:` arguments as values; `out:` / `inout:` ones as refs to the
       // variable, as INPACOMP does (INP1apiResultInt(rc, wert, …) pushes
-      // PUSHREF for rc and wert).
-      const dirs = SYSTEM_FN_DIRECTIONS.get(sysId) ?? [];
+      // PUSHREF for rc and wert). Directions and slot IDs come from the
+      // target's header (INPA.H or CABI.H).
+      const sysId = sysFn.id;
       expr.args.forEach((arg, i) => {
-        const dir = dirs[i] ?? 'in';
-        if (dir === 'in') this.emitExpression(out, arg);
+        const dir = sysFn.params[i]?.direction ?? 'in';
+        if (dir === 'in') this.emitOperand(out, arg, widenable(headerTypeToValueType(sysFn.params[i]?.type)));
         else this.emitOutArg(out, arg, { direction: dir, line: arg.line, column: arg.column } as ParameterDecl);
       });
       out.push(callSystem(sysId));
       return;
     }
     throw new CodegenError(
-      `unknown function '${expr.callee}'`,
+      `unknown function '${expr.callee}' (not declared, imported, or a system function of ${this.target.label})`,
       expr.line,
       expr.column,
     );
@@ -733,7 +798,7 @@ export class Codegen {
       const arg = call.args[i];
       switch (param.direction) {
         case 'in':
-          this.emitExpression(out, arg);
+          this.emitOperand(out, arg, widenable(typeNameToValueType(param.type.name)));
           break;
         case 'out': {
           // Allocate a temp and push a STOREREF marker for the callee.
@@ -834,6 +899,6 @@ function isRefParam(l: LocalInfo): boolean {
   return l.direction === 'out' || l.direction === 'inout';
 }
 
-export function compile(symbols: SymbolTable): CodegenResult {
-  return new Codegen(symbols).compile();
+export function compile(symbols: SymbolTable, target?: TargetProfile): CodegenResult {
+  return new Codegen(symbols, target).compile();
 }

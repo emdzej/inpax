@@ -18,9 +18,14 @@ import { getInstallSource, type InstallSource } from "./bundled-install.js";
 
 export type AppView = "welcome" | "install" | "browse";
 
+/** Main pane inside the browse view: run scripts, or edit / compile IPS sources. */
+export type AppTab = "run" | "editor";
+
 interface AppState {
   /** Which top-level pane is showing. Driven by the picker UI. */
   view: AppView;
+  /** Run scripts vs. the IPS editor (browse view only). */
+  tab: AppTab;
   /** Resolved INPA install layout, once the user picks a root. */
   install: InpaInstall | null;
   /**
@@ -52,6 +57,7 @@ interface AppState {
 
 export const app = $state<AppState>({
   view: "welcome",
+  tab: "run",
   install: null,
   installSource: getInstallSource(),
   ipoFiles: [],
