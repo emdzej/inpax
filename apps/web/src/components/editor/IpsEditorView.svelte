@@ -34,6 +34,8 @@
     ipoName,
     hasUnsavedWork,
     supportsFsAccess,
+    isHeader,
+    visibleDiagnostics,
     type EditorDoc,
   } from "../../lib/editor/workspace.svelte";
   import CodeEditor from "./CodeEditor.svelte";
@@ -41,7 +43,7 @@
   let editor = $state<ReturnType<typeof CodeEditor> | undefined>();
   let filter = $state("");
   let collapsed = $state<Record<string, boolean>>({ sgdat: true, ncs: true });
-  let saveAs = $state<{ doc: EditorDoc; name: string; dest: "drafts" | "folder" } | null>(null);
+  let saveAs = $state<{ doc: EditorDoc; name: string; dest: "drafts" | "folder"; copy: boolean } | null>(null);
   let panelOpen = $state(true);
 
   /** Toolbar button style — matches the header's Settings button. */
@@ -51,7 +53,8 @@
   const doc = $derived(ws.docs.find((d) => d.id === ws.activeId));
   const compile = $derived(ws.compile && doc && ws.compile.docId === doc.id ? ws.compile : null);
   const fresh = $derived(!!compile && !!doc && compile.text === doc.text && compile.target === doc.target);
-  const errors = $derived(compile?.result.diagnostics ?? []);
+  const errors = $derived(compile && doc ? visibleDiagnostics(doc, compile.result.diagnostics) : []);
+  const header = $derived(!!doc && isHeader(doc));
   const target = $derived(doc ? TARGETS[doc.target] : TARGETS.inpa);
 
   onMount(() => {
@@ -74,7 +77,7 @@
   async function save(d: EditorDoc | undefined = doc): Promise<void> {
     if (!d) return;
     if (!(await saveDoc(d))) {
-      saveAs = { doc: d, name: d.name, dest: ws.folderName ? "folder" : "drafts" };
+      saveAs = { doc: d, name: d.name, dest: ws.folderName ? "folder" : "drafts", copy: false };
     }
   }
 
@@ -82,7 +85,7 @@
     if (!saveAs) return;
     let name = saveAs.name.trim();
     if (!/\.(ips|h)$/i.test(name)) name += ".ips";
-    await saveDocAs(saveAs.doc, saveAs.dest, name);
+    await saveDocAs(saveAs.doc, saveAs.dest, name, saveAs.copy);
     saveAs = null;
   }
 
@@ -291,12 +294,12 @@
           type="button"
           class={tb}
           onclick={doRun}
-          disabled={doc.target !== "inpa"}
-          title={doc.target === "inpa" ? "Compile and run in the INPA runner" : "inpax-web has no NCS Expert (CABI) runtime"}
+          disabled={doc.target !== "inpa" || header}
+          title={header ? "Headers run through the scripts that include them" : doc.target === "inpa" ? "Compile and run in the INPA runner" : "inpax-web has no NCS Expert (CABI) runtime"}
         >
           ▶ Run
         </button>
-        <button type="button" class={tb} onclick={doDownload} title="Compile and download the .IPO">Download .IPO</button>
+        <button type="button" class={tb} onclick={doDownload} disabled={header} title="Compile and download the .IPO">Download .IPO</button>
         {#if doc.source === "folder"}
           <button type="button" class={tb} onclick={doSaveIpoBeside} title="Compile and write {ipoName(doc)} next to the source">Save .IPO to folder</button>
         {/if}
@@ -306,7 +309,7 @@
         <button type="button" class={tb} onclick={() => save()} title="Save (Ctrl/⌘+S)" disabled={doc.source === "draft" && !isDirty(doc)}>
           {doc.source === "install" || doc.source === "new" ? "Save as…" : "Save"}
         </button>
-        <button type="button" class={tb} onclick={() => doc && (saveAs = { doc, name: doc.name, dest: ws.folderName ? "folder" : "drafts" })}>Save copy…</button>
+        <button type="button" class={tb} onclick={() => doc && (saveAs = { doc, name: doc.name, dest: ws.folderName ? "folder" : "drafts", copy: true })}>Save copy…</button>
         <button type="button" class={tb} onclick={() => downloadSource(doc!)} title="Download the source (cp1252)">Download .ips</button>
         {#if isDirty(doc) && doc.source !== "new"}
           <button type="button" class={tb} onclick={() => confirm(`Revert ${doc!.name} to the saved version?`) && revertDoc(doc!)}>Revert</button>
@@ -341,6 +344,9 @@
             Problems
           {:else if errors.length}
             <span class="font-semibold text-red-700 dark:text-red-300">{errors.length} problem{errors.length === 1 ? "" : "s"}</span>
+          {:else if header}
+            <span class="text-green-700 dark:text-green-400">✓ header parses</span>
+            · checked standalone; it compiles as part of the scripts that include it
           {:else}
             <span class="text-green-700 dark:text-green-400">✓ {compile.result.bytes?.length} bytes</span>
             · {TARGETS[compile.target].label} · {compile.result.includes.length} include{compile.result.includes.length === 1 ? "" : "s"} · {compile.elapsed.toFixed(0)} ms
@@ -405,7 +411,7 @@
         void confirmSaveAs();
       }}
     >
-      <h2 class="font-semibold">Save {saveAs.doc.name}</h2>
+      <h2 class="font-semibold">{saveAs.copy ? "Save a copy of" : "Save"} {saveAs.doc.name}</h2>
       <label class="block space-y-1">
         <span class="text-xs text-muted">File name</span>
         <!-- svelte-ignore a11y_autofocus -->

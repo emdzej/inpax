@@ -20,6 +20,7 @@ import {
   collectIncludes,
   compileSource,
   getTarget,
+  type CompileDiagnostic,
   type CompileResult,
   type CompileTarget,
   type Program,
@@ -51,6 +52,11 @@ export interface EditorDoc {
   targetAuto: boolean;
   /** Bumped when `text` is replaced from outside the editor (reload, revert). */
   revision: number;
+  /**
+   * Line ending the file uses on disk. `text` is always LF (CodeMirror
+   * normalises line breaks); saves and downloads restore this.
+   */
+  eol: "\n" | "\r\n";
 }
 
 export interface FileItem {
@@ -406,18 +412,32 @@ function includePathsFor(target: CompileTarget): string[] {
 
 /* ── Documents ────────────────────────────────────────────────────── */
 
-function addDoc(init: Omit<EditorDoc, "id" | "revision" | "savedText" | "target" | "targetAuto"> & {
+function normalizeEol(text: string): { text: string; eol: "\n" | "\r\n" } {
+  return { text: text.replace(/\r\n?/g, "\n"), eol: /\r\n/.test(text) ? "\r\n" : "\n" };
+}
+
+/** Buffer text with the file's own line endings, for writing. */
+function onDisk(doc: EditorDoc): string {
+  return doc.eol === "\r\n" ? doc.text.replace(/\n/g, "\r\n") : doc.text;
+}
+
+function addDoc(init: Omit<EditorDoc, "id" | "revision" | "savedText" | "target" | "targetAuto" | "eol"> & {
   target?: CompileTarget;
   savedText?: string;
 }): EditorDoc {
+  // Spread first: callers pass `target: undefined` to mean "detect", and
+  // a trailing spread would overwrite the detected target with it.
+  const { text, eol } = normalizeEol(init.text);
   const doc: EditorDoc = {
+    ...init,
+    text,
+    eol,
     id: nextId++,
-    savedText: init.savedText ?? init.text,
+    savedText: init.savedText === undefined ? text : normalizeEol(init.savedText).text,
     target: init.target ?? detectTarget(init.text),
     targetAuto: init.target === undefined,
     revision: 0,
-    ...init,
-  } as EditorDoc;
+  };
   ws.docs.push(doc);
   ws.activeId = doc.id;
   persistTabs();
@@ -594,7 +614,8 @@ export function updateText(id: number, text: string): void {
     draftTimers.set(
       id,
       setTimeout(() => {
-        void writeDraft(doc.name, doc.text).then(() => (doc.savedText = doc.text));
+        const snapshot = doc.text;
+        void writeDraft(doc.name, onDisk(doc)).then(() => (doc.savedText = snapshot));
       }, 800),
     );
   }
@@ -614,13 +635,13 @@ export async function saveDoc(doc: EditorDoc): Promise<boolean> {
     if (doc.source === "folder") {
       const h = await folderFileHandle(splitPath(doc.path).slice(1));
       if (!h) throw new Error("file is no longer in the folder (or access was revoked)");
-      await writeFileHandle(h, doc.text);
+      await writeFileHandle(h, onDisk(doc));
     } else if (doc.source === "file") {
       const h = fileHandles.get(doc.path);
       if (!h) throw new Error("file handle lost — reopen the file");
-      await writeFileHandle(h, doc.text);
+      await writeFileHandle(h, onDisk(doc));
     } else if (doc.source === "draft") {
-      await writeDraft(doc.name, doc.text);
+      await writeDraft(doc.name, onDisk(doc));
     } else {
       return false; // install / new → caller shows Save As
     }
@@ -633,7 +654,17 @@ export async function saveDoc(doc: EditorDoc): Promise<boolean> {
   }
 }
 
-export async function saveDocAs(doc: EditorDoc, dest: "drafts" | "folder", name: string): Promise<void> {
+/**
+ * Write `doc` to drafts / the folder under `name`. Save-as moves the tab
+ * to the new file; a copy (`copy: true`) opens the new file in its own
+ * tab and leaves `doc` as it was.
+ */
+export async function saveDocAs(
+  doc: EditorDoc,
+  dest: "drafts" | "folder",
+  name: string,
+  copy = false,
+): Promise<void> {
   const clean = name.trim().replace(/[\\/:*?"<>|]/g, "_");
   if (!clean) return;
   try {
@@ -642,19 +673,27 @@ export async function saveDocAs(doc: EditorDoc, dest: "drafts" | "folder", name:
       const rel = splitPath(clean);
       const h = await folderFileHandle(rel, true);
       if (!h) throw new Error(`cannot create ${clean}`);
-      await writeFileHandle(h, doc.text);
-      retarget(doc, `/folder/${rel.join("/")}`, "folder");
+      await writeFileHandle(h, onDisk(doc));
       await scanFolder();
+      if (copy) await openCopy(`/folder/${rel.join("/")}`, doc);
+      else retarget(doc, `/folder/${rel.join("/")}`, "folder");
     } else {
-      await writeDraft(clean, doc.text);
-      retarget(doc, `/drafts/${clean}`, "draft");
+      await writeDraft(clean, onDisk(doc));
       await refreshDrafts();
+      if (copy) await openCopy(`/drafts/${clean}`, doc);
+      else retarget(doc, `/drafts/${clean}`, "draft");
     }
-    doc.savedText = doc.text;
-    ws.status = `Saved ${doc.name}`;
+    if (!copy) doc.savedText = doc.text;
+    ws.status = `Saved ${copy ? "copy " : ""}${clean}`;
   } catch (err) {
     ws.error = `Save failed: ${String(err instanceof Error ? err.message : err)}`;
   }
+}
+
+async function openCopy(path: string, from: EditorDoc): Promise<void> {
+  const existing = ws.docs.find((d) => d.path === path);
+  if (existing) closeDoc(existing.id, true); // overwritten on disk — reload it
+  await openPath(path, from.targetAuto ? undefined : from.target);
 }
 
 function retarget(doc: EditorDoc, path: string, source: DocSource): void {
@@ -676,8 +715,10 @@ export async function revertDoc(doc: EditorDoc): Promise<void> {
   if (doc.source === "install") installCache.delete(splitPath(doc.path).slice(1).join("/").toLowerCase());
   const text = await readVirtual(doc.path);
   if (text === undefined) return;
-  doc.text = text;
-  doc.savedText = text;
+  const n = normalizeEol(text);
+  doc.text = n.text;
+  doc.savedText = n.text;
+  doc.eol = n.eol;
   doc.revision++;
 }
 
@@ -742,6 +783,20 @@ export async function compileActive(force = false): Promise<CompileState | null>
   }
 }
 
+/** Headers (`.h`) are compiled only through the scripts that include them. */
+export function isHeader(doc: EditorDoc): boolean {
+  return /\.h$/i.test(doc.name);
+}
+
+/**
+ * Diagnostics worth showing for `doc`: a header compiled on its own
+ * always lacks the entry points, which says nothing about the header.
+ */
+export function visibleDiagnostics(doc: EditorDoc, diagnostics: readonly CompileDiagnostic[]): CompileDiagnostic[] {
+  if (!isHeader(doc)) return [...diagnostics];
+  return diagnostics.filter((d) => !(d.stage === "semantic" && /^missing required function /.test(d.message)));
+}
+
 export function ipoName(doc: EditorDoc): string {
   return doc.name.replace(/\.(ips|h)$/i, "") + ".IPO";
 }
@@ -756,7 +811,7 @@ export function downloadBytes(name: string, bytes: Uint8Array, type = "applicati
 }
 
 export function downloadSource(doc: EditorDoc): void {
-  downloadBytes(doc.name, encodeCp1252(doc.text), "text/plain");
+  downloadBytes(doc.name, encodeCp1252(onDisk(doc)), "text/plain");
 }
 
 /** Write the compiled IPO next to its source (folder / single-file docs). */

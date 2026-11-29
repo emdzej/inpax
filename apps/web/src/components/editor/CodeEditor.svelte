@@ -36,6 +36,7 @@
     compileAndRecord,
     currentProgram,
     updateText,
+    visibleDiagnostics,
     type EditorDoc,
   } from "../../lib/editor/workspace.svelte";
 
@@ -94,7 +95,7 @@
         const text = v.state.doc.toString();
         const { result } = await compileAndRecord(current, text);
         if (v.state.doc.toString() !== text) return [];
-        return result.diagnostics.map((d) => toDiagnostic(v.state, d, current));
+        return visibleDiagnostics(current, result.diagnostics).map((d) => toDiagnostic(v.state, d, current));
       },
       { delay: 500 },
     );
